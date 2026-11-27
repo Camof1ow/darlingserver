@@ -6,6 +6,8 @@
 // a second, a third of all its syscalls. darlingserver never changes its signal mask, so these save and restore only
 // the registers, the x87 environment and MXCSR, exactly like glibc otherwise (same ucontext_t layout, so glibc's
 // makecontext() still works on them; offsets checked below).
+// aarch64: 이 x86-64 구현이 없으므로 thread.cpp가 glibc getcontext()/setcontext()를 그대로 쓴다
+#if defined(__x86_64__)
 #include <stddef.h>
 #include <ucontext.h>
 
@@ -76,3 +78,4 @@ __asm__(
 	"	ret\n"
 	".size dserver_setcontext, .-dserver_setcontext\n"
 );
+#endif

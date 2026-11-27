@@ -583,11 +583,12 @@ int (copyout)(const void* kernel_addr, user_addr_t user_addr, vm_size_t nbytes) 
 	return (copyoutmap(current_map(), (void*)kernel_addr, user_addr, nbytes) == KERN_SUCCESS) ? 0 : EFAULT;
 };
 
-int copyinmsg(const user_addr_t user_addr, char* kernel_addr, mach_msg_size_t nbytes) {
+// 괄호: arm의 pmap.h가 copyinmsg/copyoutmsg를 함수형 매크로로 정의해 정의부가 펼쳐지는 것을 막는다
+int (copyinmsg)(const user_addr_t user_addr, char* kernel_addr, mach_msg_size_t nbytes) {
 	return (copyin)(user_addr, kernel_addr, nbytes);
 };
 
-int copyoutmsg(const char* kernel_addr, user_addr_t user_addr, mach_msg_size_t nbytes) {
+int (copyoutmsg)(const char* kernel_addr, user_addr_t user_addr, mach_msg_size_t nbytes) {
 	return (copyout)(kernel_addr, user_addr, nbytes);
 };
 

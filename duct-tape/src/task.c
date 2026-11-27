@@ -376,6 +376,7 @@ kern_return_t task_get_state(task_t  task, int flavor, thread_state_t state, mac
 		return KERN_INVALID_ARGUMENT;
 	}
 	switch (flavor) {
+#if defined(__x86_64__) || defined(__i386__)
 		case x86_DEBUG_STATE32:
 			if (*state_count < x86_DEBUG_STATE32_COUNT) {
 				return KERN_INVALID_ARGUMENT;
@@ -401,6 +402,15 @@ kern_return_t task_get_state(task_t  task, int flavor, thread_state_t state, mac
 			*state_count = x86_DEBUG_STATE_COUNT;
 			return KERN_SUCCESS;
 		}
+#elif defined(__aarch64__)
+		case ARM_DEBUG_STATE64:
+			if (*state_count < ARM_DEBUG_STATE64_COUNT) {
+				return KERN_INVALID_ARGUMENT;
+			}
+			memset(state, 0, ARM_DEBUG_STATE64_COUNT * sizeof(natural_t));
+			*state_count = ARM_DEBUG_STATE64_COUNT;
+			return KERN_SUCCESS;
+#endif
 		default:
 			return KERN_INVALID_ARGUMENT;
 	}
@@ -1005,16 +1015,25 @@ kern_return_t task_set_state(task_t task, int flavor, thread_state_t state, mach
 	}
 	mach_msg_type_number_t want;
 	switch (flavor) {
+#if defined(__x86_64__) || defined(__i386__)
 		case x86_DEBUG_STATE32: want = x86_DEBUG_STATE32_COUNT; break;
 		case x86_DEBUG_STATE64: want = x86_DEBUG_STATE64_COUNT; break;
 		case x86_DEBUG_STATE: want = x86_DEBUG_STATE_COUNT; break;
+#elif defined(__aarch64__)
+		case ARM_DEBUG_STATE64: want = ARM_DEBUG_STATE64_COUNT; break;
+#endif
 		default: return KERN_INVALID_ARGUMENT;
 	}
 	if (state_count != want) {
 		return KERN_INVALID_ARGUMENT;
 	}
+	mach_msg_type_number_t first = 0;
+#if defined(__x86_64__) || defined(__i386__)
 	// x86_DEBUG_STATE starts with its header (flavor and count words)
-	for (mach_msg_type_number_t i = (flavor == x86_DEBUG_STATE) ? 2 : 0; i < state_count; i++) {
+	if (flavor == x86_DEBUG_STATE)
+		first = 2;
+#endif
+	for (mach_msg_type_number_t i = first; i < state_count; i++) {
 		if (state[i] != 0) {
 			return KERN_NOT_SUPPORTED;
 		}
