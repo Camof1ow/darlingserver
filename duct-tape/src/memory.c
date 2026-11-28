@@ -86,6 +86,22 @@ static bool x86sim_frozen_enabled(void);
 
 #define _SC_PAGESIZE 30
 
+#if defined(__aarch64__)
+// x86sim-arm64: duct-tape의 PAGE_SIZE/PAGE_MASK는 16K(VMAPPLE 설정, misc.c)다. 이 파일의 mach_vm_trunc/round_page는
+// 게스트 프로세스의 주소를 다루는데, 게스트 페이지는 호스트 페이지(commpage, 이 노트북 4K)다. 16K로 내림하면
+// 4K 정렬 영역의 시작보다 앞 주소를 조회해 PROCMAP_QUERY가 못 찾고(KERN_INVALID_ADDRESS) 메모리 엔트리가 실패했다.
+static inline mach_vm_offset_t dtape_host_page_mask(void) {
+	static mach_vm_offset_t mask;
+	if (!mask)
+		mask = (mach_vm_offset_t)sysconf(_SC_PAGESIZE) - 1;
+	return mask;
+}
+#undef mach_vm_trunc_page
+#undef mach_vm_round_page
+#define mach_vm_trunc_page(x) ((mach_vm_offset_t)(x) & ~dtape_host_page_mask())
+#define mach_vm_round_page(x) (((mach_vm_offset_t)(x) + dtape_host_page_mask()) & ~dtape_host_page_mask())
+#endif
+
 #define MFD_CLOEXEC 0x1
 
 // x86Sim (issue #39): memfds of guest memory are sealed F_SEAL_SHRINK, so that mtlvk can export their pages as a
@@ -154,7 +170,14 @@ vm_map_t dtape_vm_map_create(struct dtape_task* task) {
 
 	os_ref_init(&map->map_refcnt, NULL);
 
+#if defined(__aarch64__)
+	// x86sim-arm64: 리눅스 aarch64는 사용자 메모리를 48비트 VA 위쪽(0xffff… 근처)부터 배치한다. arm64 XNU 헤더의
+	// MACH_VM_MAX_ADDRESS(iOS 0xFC0000000, macOS 0x7FFFFE000000)보다 높아, 그 주소의 메모리 엔트리가
+	// KERN_INVALID_ADDRESS로 거부됐다(firehose 버퍼 → os_log 쓰는 모든 데몬이 트랩).
+	map->max_offset = 1ULL << 48;
+#else
 	map->max_offset = MACH_VM_MAX_ADDRESS;
+#endif
 	map->dtape_page_shift = __builtin_ctzl(sysconf(_SC_PAGESIZE));
 
 	map->dtape_task = task;
@@ -1855,8 +1878,13 @@ static kern_return_t dtape_region_lookup(vm_map_t map, mach_vm_offset_t* address
 		}
 	}
 
-	// the Linux-only regions at the very top ([vsyscall]) are not part of the Darwin address space
+	// the Linux-only regions at the very top ([vsyscall]) are not part of the Darwin address space.
+	// arm64: 48비트 사용자 주소가 0xffffffffffff까지라 x86 경계(0x800000000000)를 쓰면 위쪽 절반(받은 OOL 메모리 등)이 빠진다
+#if defined(__aarch64__)
+	if (region_info->start_address >= (1ULL << 48)) {
+#else
 	if (region_info->start_address >= 0x800000000000ULL) {
+#endif
 		return KERN_INVALID_ADDRESS;
 	}
 
