@@ -1600,6 +1600,35 @@ kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* addres
 	if (IP_VALID(port)) x86sim_rpcstat_add(421, x86sim_mstat_us() - t0);
 	return kr;
 };
+// x86Sim (arm64): mach_vm_map's alignment `mask` ("bits asserted in this mask must not be asserted in the address
+// returned") for a placement anywhere: task_allocate_pages / task_map_file place at the host page size only. The
+// in-process vm_map trap aligns (libsystem_kernel mach_traps.c), but libsyscall sends a map whose max_protection is not
+// VM_PROT_ALL here, as JavaScriptCore's StructureMemoryManager does for its structure heap (512 MB, aligned to its size).
+// It stops with a RELEASE_ASSERT (SIGTRAP) on an unaligned base: Safari and WebContent died at launch whenever Linux's
+// top-down mmap returned one (x86sim-arm64 tests/vmalign.c: 16 of 16 unaligned). Reserve size + alignment, keep the
+// aligned part and let the caller map over it as a fixed, overwriting placement (a mapping that then fails leaves the
+// PROT_NONE reservation behind).
+static kern_return_t x86sim_align_anywhere(vm_map_t map, int flags, mach_vm_offset_t mask, size_t size, uintptr_t* hint, dtape_memory_flags_t* memflags) {
+	mach_vm_offset_t align = mask | dtape_host_page_mask();
+	if (!(flags & VM_FLAGS_ANYWHERE) || align == dtape_host_page_mask()) {
+		return KERN_SUCCESS;
+	}
+	size_t span = size + align + 1;
+	uintptr_t r = dtape_hooks->task_allocate_pages(map->dtape_task->context, dtape_byte_count_to_page_count_round_up(span), 0 /* PROT_NONE */, 0, 0);
+	if (!r) {
+		return KERN_NO_SPACE;
+	}
+	uintptr_t a = (r + align) & ~align;
+	if (a > r) {
+		dtape_hooks->task_free_pages(map->dtape_task->context, r, dtape_byte_count_to_page_count_round_down(a - r));
+	}
+	if (r + span > a + size) {
+		dtape_hooks->task_free_pages(map->dtape_task->context, a + size, dtape_byte_count_to_page_count_round_down(r + span - (a + size)));
+	}
+	*hint = a;
+	*memflags |= dtape_memory_flag_fixed | dtape_memory_flag_overwrite;
+	return KERN_SUCCESS;
+}
 static kern_return_t x86sim_vm_map_external(vm_map_t target_map, mach_vm_offset_t* address, mach_vm_size_t initial_size, mach_vm_offset_t mask, int flags, ipc_port_t port, vm_object_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance) {
 	// x86Sim: was a stub that returned success without mapping anything
 	int prot = 0;
@@ -1616,6 +1645,9 @@ static kern_return_t x86sim_vm_map_external(vm_map_t target_map, mach_vm_offset_
 
 	if (!IP_VALID(port)) {
 		// anonymous memory, like mach_vm_allocate
+		if (x86sim_align_anywhere(target_map, flags, mask, size, &hint, &memflags) != KERN_SUCCESS) {
+			return KERN_NO_SPACE;
+		}
 		addr = dtape_hooks->task_allocate_pages(target_map->dtape_task->context, dtape_byte_count_to_page_count_round_up(size), prot, hint, memflags);
 		if (!addr) {
 			return KERN_NO_SPACE;
@@ -1643,6 +1675,9 @@ static kern_return_t x86sim_vm_map_external(vm_map_t target_map, mach_vm_offset_
 			return KERN_INVALID_ARGUMENT;
 		}
 		size = mach_vm_round_page(entry->size - page_offset);
+	}
+	if (x86sim_align_anywhere(target_map, flags, mask, size, &hint, &memflags) != KERN_SUCCESS) {
+		return KERN_NO_SPACE;
 	}
 
 	int frozen_fd = (copy && size >= 0x40000) ? x86sim_frozen_snapshot(descriptor->memfd, file_offset, size) : -1;
